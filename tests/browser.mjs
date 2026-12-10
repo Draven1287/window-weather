@@ -22,6 +22,10 @@ try{
  const frames=new Set();for(let i=0;i<4;i++)frames.add(await js('scene.selectedIndex='+i+';paint();canvas.toDataURL()'));assert.equal(frames.size,4);
  assert(await js('quiet.click();gentle.click();quiet.checked'));assert(await js('hide.click();panel.hidden'));assert(await js('hide.click();!panel.hidden'));
  assert(await js('pause.click();paused'));assert(await js('timer.click();!paused&&end>Date.now()+1499000'));assert(await js('timer.click();!end'));assert(await js('timer.click();end=Date.now()-1;document.dispatchEvent(new Event("visibilitychange"));paused&&!end'));
+ assert(await js('timer.click();end=Date.now()-1;tick(performance.now());paused&&!end'), 'timer must expire after a suspended foreground tab resumes without a visibility event');
+ await cmd('Emulation.setDeviceMetricsOverride',{width:500,height:320,deviceScaleFactor:1,mobile:false});
+ assert(await js('scrollTo(0,0);const a=timer.getBoundingClientRect(), b=hide.getBoundingClientRect();a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom'), 'compact layout must keep timer and hide button separate');
+ await cmd('Emulation.clearDeviceMetricsOverride');
  await cmd('Page.reload');await wait(350);assert(await js('quiet.checked && scene.selectedIndex===3'));assert.deepEqual(errors,[]);
  console.log('Browser rendering, controls, preferences, timer expiry and reload passed.');
 }finally{ws?.close();chrome.kill();await exit;await rm(dir,{recursive:true,force:true});}

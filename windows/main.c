@@ -38,7 +38,57 @@ static void stroke(void *ctx, double x, double y, double u, double v,
   SelectObject(dc, old);
   DeleteObject(pen);
 }
+// Each overlay keeps one compatible bitmap until the window size changes.
+typedef struct {
+  HDC dc;
+  HBITMAP bitmap;
+  HGDIOBJ original;
+  int width, height;
+} Surface;
+
+static void releaseSurface(Surface *surface) {
+  if (!surface->dc)
+    return;
+  SelectObject(surface->dc, surface->original);
+  DeleteObject(surface->bitmap);
+  DeleteDC(surface->dc);
+  *surface = (Surface){0};
+}
+
+static HDC bufferFor(Surface *surface, HDC dest, int width, int height) {
+  if (surface->dc && surface->width == width && surface->height == height)
+    return surface->dc;
+  releaseSurface(surface);
+  if (width <= 0 || height <= 0)
+    return NULL;
+  HDC dc = CreateCompatibleDC(dest);
+  if (!dc)
+    return NULL;
+  HBITMAP bitmap = CreateCompatibleBitmap(dest, width, height);
+  HGDIOBJ original = bitmap ? SelectObject(dc, bitmap) : NULL;
+  if (!original || original == HGDI_ERROR) {
+    if (bitmap)
+      DeleteObject(bitmap);
+    DeleteDC(dc);
+    return NULL;
+  }
+  *surface = (Surface){dc, bitmap, original, width, height};
+  return dc;
+}
+
 static LRESULT CALLBACK skyProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+  Surface *surface = (Surface *)GetWindowLongPtr(w, GWLP_USERDATA);
+  if (m == WM_NCCREATE) {
+    surface = calloc(1, sizeof *surface);
+    if (!surface)
+      return FALSE;
+    SetWindowLongPtr(w, GWLP_USERDATA, (LONG_PTR)surface);
+  }
+  if (m == WM_NCDESTROY && surface) {
+    releaseSurface(surface);
+    free(surface);
+    SetWindowLongPtr(w, GWLP_USERDATA, 0);
+  }
   if (m == WM_NCHITTEST && w != preview)
     return HTTRANSPARENT;
   if (m == WM_ERASEBKGND)
@@ -48,10 +98,15 @@ static LRESULT CALLBACK skyProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     HDC dest = BeginPaint(w, &ps);
     RECT r;
     GetClientRect(w, &r);
-    HDC mem = CreateCompatibleDC(dest);
-    HBITMAP bitmap = CreateCompatibleBitmap(dest, r.right, r.bottom);
-    HGDIOBJ old = SelectObject(mem, bitmap);
-    SetDCBrushColor(mem, w == preview ? RGB(22, 43, 55) : key);
+    HDC mem = surface ? bufferFor(surface, dest, r.right, r.bottom) : NULL;
+    COLORREF background = w == preview ? RGB(22, 43, 55) : key;
+    if (!mem) {
+      SetDCBrushColor(dest, background);
+      FillRect(dest, &ps.rcPaint, GetStockObject(DC_BRUSH));
+      EndPaint(w, &ps);
+      return 0;
+    }
+    SetDCBrushColor(mem, background);
     FillRect(mem, &r, GetStockObject(DC_BRUSH));
     if (w != preview && GetForegroundWindow() == panel) {
       RECT controls;
@@ -60,18 +115,18 @@ static LRESULT CALLBACK skyProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       ExcludeClipRect(mem, controls.left, controls.top, controls.right,
                       controls.bottom);
     }
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    Frame f = {mode,     quiet,    gentle, elapsed, r.right,
-               r.bottom, st.wHour, stroke, mem};
-    drawScene(f);
+    if (!paused) {
+      SYSTEMTIME st;
+      GetLocalTime(&st);
+      Frame f = {mode,     quiet,    gentle, elapsed, r.right,
+                 r.bottom, st.wHour, stroke, mem};
+      drawScene(f);
+    }
+    SelectClipRgn(mem, NULL);
     BitBlt(dest, ps.rcPaint.left, ps.rcPaint.top,
            ps.rcPaint.right - ps.rcPaint.left,
            ps.rcPaint.bottom - ps.rcPaint.top, mem, ps.rcPaint.left,
            ps.rcPaint.top, SRCCOPY);
-    SelectObject(mem, old);
-    DeleteObject(bitmap);
-    DeleteDC(mem);
     EndPaint(w, &ps);
     return 0;
   }
@@ -87,6 +142,10 @@ static BOOL CALLBACK monitor(HMONITOR mon, HDC dc, LPRECT r, LPARAM data) {
                           r->right - r->left, r->bottom - r->top, NULL, NULL,
                           GetModuleHandle(NULL), NULL);
   if (w) {
+    if (!SetLayeredWindowAttributes(w, key, 205, LWA_COLORKEY | LWA_ALPHA)) {
+      DestroyWindow(w);
+      return TRUE;
+    }
     HWND *p = realloc(layers, (count + 1) * sizeof *layers);
     if (!p) {
       DestroyWindow(w);
@@ -94,7 +153,6 @@ static BOOL CALLBACK monitor(HMONITOR mon, HDC dc, LPRECT r, LPARAM data) {
     }
     layers = p;
     layers[count++] = w;
-    SetLayeredWindowAttributes(w, key, 205, LWA_COLORKEY | LWA_ALPHA);
     if (!paused)
       ShowWindow(w, SW_SHOWNOACTIVATE);
   }
@@ -143,6 +201,7 @@ static void toggle(void) {
   SetWindowText(focusBtn, L"Set 25-minute timer");
   for (size_t i = 0; i < count; i++)
     ShowWindow(layers[i], paused ? SW_HIDE : SW_SHOWNOACTIVATE);
+  InvalidateRect(preview, NULL, FALSE);
   schedule();
 }
 static LRESULT CALLBACK panelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
@@ -209,6 +268,19 @@ static LRESULT CALLBACK panelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 int WINAPI wWinMain(HINSTANCE h, HINSTANCE prev, PWSTR args, int show) {
   (void)prev;
   (void)args;
+  HANDLE singleInstance =
+      CreateMutex(NULL, FALSE, L"Local\\io.github.draven1287.WindowWeather");
+  if (!singleInstance)
+    return 1;
+  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    HWND other = FindWindow(L"WindowWeatherControls", L"Window Weather");
+    if (other) {
+      ShowWindow(other, SW_RESTORE);
+      SetForegroundWindow(other);
+    }
+    CloseHandle(singleInstance);
+    return 0;
+  }
   SetProcessDPIAware();
   HDC desktop = GetDC(NULL);
   dpi = GetDeviceCaps(desktop, LOGPIXELSX);
@@ -272,5 +344,6 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE prev, PWSTR args, int show) {
     }
   }
   DeleteObject(interfaceFont);
+  CloseHandle(singleInstance);
   return result < 0 ? 1 : 0;
 }

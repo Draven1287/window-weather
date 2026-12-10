@@ -1,0 +1,10 @@
+Window Weather
+
+Desktop overlay
+Drag Window Weather.app onto Applications. Open Applications in Finder and double-click Window Weather. Use the cloud menu to show the controls or quit.
+
+If macOS blocks the downloaded app
+The public 1.0.1 build has an ad-hoc signature and no Apple notarization ticket. For an edition you can use without changing security settings, open Window Weather Browser.html on this disk. You can copy the HTML file anywhere and use it offline. Its effects appear in the browser window.
+
+If this disk is read-only
+That is expected. Copy the app or the HTML file to your Mac before ejecting the disk.

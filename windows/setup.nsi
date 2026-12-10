@@ -2,7 +2,7 @@ Unicode true
 !include "LogicLib.nsh"
 !include "x64.nsh"
 Name "Window Weather"
-OutFile "../dist/WindowWeather-1.0.0-Windows-Setup.exe"
+OutFile "../dist/WindowWeather-1.0.1-Windows-Setup.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Window Weather"
 Page instfiles
@@ -21,7 +21,7 @@ Section
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Window Weather.lnk" "$INSTDIR\WindowWeather.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WindowWeather" "DisplayName" "Window Weather"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WindowWeather" "DisplayVersion" "1.0.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WindowWeather" "DisplayVersion" "1.0.1"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WindowWeather" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 Section "Uninstall"

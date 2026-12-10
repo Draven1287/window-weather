@@ -1,5 +1,6 @@
 #import "../core/scene.h"
 #import <Cocoa/Cocoa.h>
+#import <mach/mach_time.h>
 static NSArray *names(void) {
   return @[
     @"Snowfall", @"Evening rain", @"Northern lights", @"Fairy lights",
@@ -20,7 +21,14 @@ static NSUserDefaults *prefs(void) {
 static NSInteger mode;
 static BOOL quiet, gentle, paused;
 static double elapsed, deadline, last;
-static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
+// The focus session must expire even when the computer sleeps.
+static double now(void) {
+  static mach_timebase_info_data_t timebase;
+  if (!timebase.denom)
+    mach_timebase_info(&timebase);
+  return mach_continuous_time() *
+         ((double)timebase.numer / timebase.denom / 1e9);
+}
 static void stroke(void *ctx, double x, double y, double u, double v,
                    double width, uint32_t c) {
   CGContextRef g = ctx;
@@ -54,6 +62,8 @@ static void stroke(void *ctx, double x, double y, double u, double v,
                                                         alpha:1]];
     [gradient drawInRect:self.bounds angle:80];
   }
+  if (paused)
+    return;
   CGContextSetLineCap(g, kCGLineCapRound);
   Frame f = {(int)mode,
              quiet,
@@ -157,15 +167,16 @@ static void stroke(void *ctx, double x, double y, double u, double v,
   _pause = [self button:@"Pause effects"
                       x:17
                       y:28
-                  width:152
+                  width:126
                   check:NO
                  action:@selector(toggle:)];
   _focus = [self button:@"Set 25-minute timer"
-                      x:172
+                      x:147
                       y:28
-                  width:245
+                  width:195
                   check:NO
                  action:@selector(focus:)];
+  [self button:@"Quit" x:348 y:28 width:72 check:NO action:@selector(quit:)];
   _item = [[NSStatusBar systemStatusBar]
       statusItemWithLength:NSVariableStatusItemLength];
   _item.button.title = @"☁";
@@ -191,6 +202,29 @@ static void stroke(void *ctx, double x, double y, double u, double v,
   [self schedule];
   if (selfTest)
     [self performSelector:@selector(smoke) withObject:nil afterDelay:.35];
+}
+// LaunchServices sends the same reopen event when Finder opens a running app.
+- (BOOL)testReopenPanel {
+  if (!getenv("WEATHER_TEST_FINDER_REOPEN")) {
+    [self applicationShouldHandleReopen:NSApp hasVisibleWindows:YES];
+  } else {
+    NSTask *open = [NSTask new];
+    open.launchPath = @"/usr/bin/open";
+    open.arguments = @[ NSBundle.mainBundle.bundlePath ];
+    [open launch];
+  }
+  NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
+  while ((_panel.miniaturized || !_panel.visible) &&
+         limit.timeIntervalSinceNow > 0) {
+    NSEvent *event =
+        [NSApp nextEventMatchingMask:NSEventMaskAny
+                           untilDate:[NSDate dateWithTimeIntervalSinceNow:.02]
+                              inMode:NSDefaultRunLoopMode
+                             dequeue:YES];
+    if (event)
+      [NSApp sendEvent:event];
+  }
+  return !_panel.miniaturized && _panel.visible;
 }
 - (void)smoke {
 #define CHECK(x)                                                               \
@@ -230,9 +264,26 @@ static void stroke(void *ctx, double x, double y, double u, double v,
   CHECK(!deadline);
   [self screens:nil];
   CHECK(_layers.count == NSScreen.screens.count);
-  [_panel orderOut:nil];
-  [self show:nil];
-  CHECK(_panel.visible);
+  [_panel close];
+  CHECK(!_panel.visible);
+  CHECK([self testReopenPanel]);
+  [_panel miniaturize:nil];
+  NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:2];
+  while (!_panel.miniaturized && [limit timeIntervalSinceNow] > 0)
+    [[NSRunLoop currentRunLoop]
+        runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+  CHECK(_panel.miniaturized);
+  CHECK([self testReopenPanel]);
+  [self applicationDidResignActive:
+            [NSNotification
+                notificationWithName:NSApplicationDidResignActiveNotification
+                              object:NSApp]];
+  CHECK(_panel.level == NSNormalWindowLevel);
+  [self applicationDidBecomeActive:
+            [NSNotification
+                notificationWithName:NSApplicationDidBecomeActiveNotification
+                              object:NSApp]];
+  CHECK(_panel.level > NSFloatingWindowLevel);
   [_panel.contentView displayIfNeeded];
   const char *path = getenv("WEATHER_PREVIEW");
   if (path) {
@@ -243,8 +294,8 @@ static void stroke(void *ctx, double x, double y, double u, double v,
         writeToFile:[NSString stringWithUTF8String:path]
          atomically:YES]);
   }
-  puts("Mac UI, scenes, settings, timer expiry, pause/resume and display "
-       "refresh passed.");
+  puts("Mac controls, scenes, settings, timer expiry, pause/resume, display "
+       "refresh, close/reopen, minimize/reopen and window levels passed.");
   exit(0);
 }
 - (void)schedule {
@@ -285,9 +336,23 @@ static void stroke(void *ctx, double x, double y, double u, double v,
     if (!paused)
       [w orderFrontRegardless];
   }
+  _panel.level = NSApp.active ? NSFloatingWindowLevel + 1 : NSNormalWindowLevel;
+}
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
   _panel.level = NSFloatingWindowLevel + 1;
 }
+- (void)applicationDidResignActive:(NSNotification *)notification {
+  _panel.level = NSNormalWindowLevel;
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender
+                    hasVisibleWindows:(BOOL)visible {
+  // Transparent weather overlays can keep hasVisibleWindows true after close.
+  [self show:nil];
+  return NO;
+}
 - (void)show:(id)s {
+  if (_panel.miniaturized)
+    [_panel deminiaturize:nil];
   [NSApp activateIgnoringOtherApps:YES];
   [_panel makeKeyAndOrderFront:nil];
 }
@@ -316,6 +381,7 @@ static void stroke(void *ctx, double x, double y, double u, double v,
     else
       [w orderFrontRegardless];
   }
+  [_preview setNeedsDisplay:YES];
   [self schedule];
 }
 - (void)focus:(id)s {
@@ -333,8 +399,11 @@ static void stroke(void *ctx, double x, double y, double u, double v,
       [self toggle:nil];
       return;
     }
-    _focus.title = [NSString stringWithFormat:@"Cancel timer · %d min",
-                                              (int)ceil((deadline - t) / 60)];
+    NSString *title =
+        [NSString stringWithFormat:@"Cancel timer · %d min",
+                                   (int)ceil((deadline - t) / 60)];
+    if (![_focus.title isEqualToString:title])
+      _focus.title = title;
   }
   if (_panel.visible)
     [_preview setNeedsDisplay:YES];
@@ -346,7 +415,7 @@ int main(int argc, const char **argv) {
   @autoreleasepool {
     selfTest = (argc == 2 && strcmp(argv[1], "--self-test") == 0);
     [NSApplication sharedApplication];
-    Weather *app = [Weather new];
+    __attribute__((objc_precise_lifetime)) Weather *app = [Weather new];
     NSApp.delegate = app;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [NSApp run];
